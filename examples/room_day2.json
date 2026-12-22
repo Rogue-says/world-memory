@@ -1,0 +1,13 @@
+{
+  "scene_id": "demo-room",
+  "observed_at": "2026-01-02T10:00:00Z",
+  "objects": [
+    {
+      "id": "chair-blue",
+      "label": "chair",
+      "position": [1.8, 0.0, 2.0],
+      "attributes": {"color": "blue"},
+      "confidence": 0.94
+    }
+  ]
+}
