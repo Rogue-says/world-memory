@@ -140,7 +140,7 @@ class MemoryStore:
                     conn.execute("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (scene_id, obj["id"], obj["label"], pos_json, attrs_json, obj["confidence"],
                          timestamp, timestamp, 1))
-                elif timestamp < old["last_seen"]:
+                elif timestamp < self._normalize_timestamp(old["last_seen"]):
                     changes = [("out_of_order_observation", {
                         "latest_state_at": old["last_seen"],
                         "note": "Observation retained in history; current state was not changed."
