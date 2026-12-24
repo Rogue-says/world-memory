@@ -2,140 +2,97 @@
 
 **A local-first, time-aware memory engine for observations of changing environments.**
 
-WORLD MEMORY v0.1 is a research MVP. It stores observations of named entities in a scene,
-tracks changes between observations, preserves history, and exposes uncertainty rather than
-pretending that unobserved objects have disappeared.
+WORLD MEMORY v0.2 is a research MVP. It stores structured observations, derives auditable events,
+preserves out-of-order data without corrupting the latest state, and exposes uncertainty rather
+than pretending that unobserved objects have disappeared.
 
-> **Scope:** this release is a memory and temporal-change engine. It does not perform computer
-> vision, infer 3D geometry, or identify objects in raw camera frames. An upstream vision system
-> (or a human) supplies structured observations.
+> **Scope:** this is a memory and temporal-change engine. It does not perform computer vision,
+> infer 3D geometry, or identify objects in raw camera frames. An upstream vision system (or a
+> human) supplies structured observations and stable entity IDs.
 
-## Why this project?
+## Features
 
-Many systems can describe a single image. A harder and useful problem is maintaining a
-verifiable record across multiple observations: what was seen, when it was seen, what changed,
-and what remains unknown.
-
-WORLD MEMORY explores that problem with a small, inspectable foundation:
-
-- append-only observation and event history;
-- stable entity identifiers within a scene;
-- position and attribute change detection;
-- explicit confidence values;
-- no deletion inference from absence;
-- SQLite persistence with no cloud dependency.
+- Append-only observation and event history.
+- SQLite persistence with explicit connection cleanup and transactional writes.
+- UTC-normalized, timezone-aware ISO-8601 timestamps.
+- Late-arriving observations cannot overwrite newer entity state.
+- Position acquisition/loss, movement, attribute, and label change events.
+- Strict validation of numeric inputs and confidence values.
+- Event queries by scene, entity, time, and result limit.
+- CLI and Python API; no runtime dependencies.
+- Missing entities are not automatically deleted.
 
 ## Install
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
-```
+    python -m venv .venv
+    source .venv/bin/activate
+    pip install -e ".[dev]"
+    pytest
 
-## Quick start
+## Python API
 
-```python
-from world_memory import MemoryStore
+    from world_memory import MemoryStore
 
-store = MemoryStore("world-memory.sqlite")
-
-store.observe(
-    "living-room",
-    [
-        {
+    store = MemoryStore("world-memory.sqlite", movement_threshold=0.25)
+    result = store.observe(
+        "living-room",
+        [{
             "id": "blue-chair",
             "label": "chair",
             "position": [1.2, 0.0, 2.4],
             "attributes": {"color": "blue", "material": "fabric"},
             "confidence": 0.96,
-        },
-        {
-            "id": "table-1",
-            "label": "table",
-            "position": [0.0, 0.0, 1.0],
-            "confidence": 0.88,
-        },
-    ],
-    observed_at="2026-01-01T10:00:00Z",
-)
+        }],
+        observed_at="2026-01-01T10:00:00Z",
+    )
+    for event in result.events:
+        print(event.kind, event.details)
 
-result = store.observe(
-    "living-room",
-    [
-        {
-            "id": "blue-chair",
-            "label": "chair",
-            "position": [1.8, 0.0, 2.4],
-            "attributes": {"color": "blue", "material": "fabric"},
-            "confidence": 0.94,
-        },
-    ],
-    observed_at="2026-01-01T11:00:00Z",
-)
+    chair = store.get_entity("living-room", "blue-chair")
+    recent = store.list_events("living-room", entity_id="blue-chair", limit=20)
+    history = store.history("living-room", "blue-chair")
 
-for event in result.events:
-    print(event.kind, event.entity_id, event.details)
+## Timestamp contract
 
-# The table is not declared deleted: it simply was not present in this observation.
-print(store.get_entity("living-room", "table-1"))
-```
+observed_at must be a valid ISO-8601 timestamp with an explicit timezone, such as
+2026-01-01T10:00:00Z or 2026-01-01T15:30:00+05:30. Values are normalized to UTC before
+storage. Naive timestamps are rejected because silently guessing a timezone corrupts ordering.
+
+## Late-arriving observations
+
+All valid observations are retained in history. If an observation is older than the current
+entity state's last_seen, the store emits out_of_order_observation and does not change the latest
+entity state or its observation count. This prevents state regression while preserving the data.
+
+## Event semantics
+
+- created: first observation for an entity.
+- moved: both positions are known and Euclidean distance exceeds the configured threshold.
+- position_acquired / position_lost: position becomes known or unknown.
+- attributes_changed / label_changed: supplied metadata differs.
+- reobserved: no tracked change exceeds configured rules.
+- out_of_order_observation: late observation was retained but did not mutate latest state.
+
+Absence from a scene observation is not deletion. It may indicate occlusion or missed detection.
 
 ## CLI
 
-Create a JSON observation file:
+Create a JSON observation file with scene_id, observed_at, and objects fields, then run:
 
-```json
-{
-  "scene_id": "office",
-  "observed_at": "2026-01-01T09:30:00Z",
-  "objects": [
-    {
-      "id": "monitor-1",
-      "label": "monitor",
-      "position": [0.0, 1.2, 0.5],
-      "attributes": {"powered": true},
-      "confidence": 0.98
-    }
-  ]
-}
-```
+    world-memory --db world-memory.sqlite observe observation.json
+    world-memory observe observation.json --db world-memory.sqlite
+    world-memory entities office --db world-memory.sqlite
+    world-memory history office monitor-1 --db world-memory.sqlite
+    world-memory events office --since 2026-01-01T09:00:00Z --limit 50
 
-Ingest it:
+Both placements of --db are supported.
 
-```bash
-world-memory observe observation.json --db world-memory.sqlite
-world-memory entities office --db world-memory.sqlite
-world-memory history office monitor-1 --db world-memory.sqlite
-```
+## Limitations
 
-## Data model and semantics
-
-- **Scene:** a named environment or coordinate frame.
-- **Entity:** a stable caller-provided ID within a scene.
-- **Observation:** one timestamped sighting with optional position, attributes, and confidence.
-- **Event:** a derived transition (`created`, `moved`, `attributes_changed`, `label_changed`,
-  `unchanged`, or `reobserved`).
-
-Positions are caller-supplied coordinates. v0.1 does not claim they are metric, globally aligned,
-or comparable across cameras. The caller must keep coordinate frames consistent.
-
-Absence is **not** deletion. If an entity is missing from a later observation, its last known
-state remains available with its last-seen timestamp. Occlusion, camera movement, and detection
-failure make disappearance ambiguous.
-
-## Current limitations
-
-1. No image/video ingestion or object detection.
-2. No automatic entity re-identification; callers supply stable IDs.
-3. No SLAM, camera calibration, metric reconstruction, or coordinate-frame alignment.
-4. No probabilistic data association; confidence is stored, not calibrated.
-5. Movement detection uses a configurable Euclidean threshold.
-6. SQLite is intended for a single local process in this MVP.
-
-These limitations are deliberate. The first milestone isolates memory semantics from perception
-so they can be tested independently.
+Positions are caller-supplied coordinates. They are not assumed to be metric, globally aligned,
+or comparable across cameras. The caller must keep coordinate frames consistent. Identity
+association, SLAM, camera calibration, confidence calibration, and multi-agent consistency remain
+out of scope. SQLite is intended for local use; distributed write coordination is not provided.
 
 ## Roadmap
 
@@ -143,25 +100,20 @@ so they can be tested independently.
 - [x] Position and attribute change detection
 - [x] Confidence and uncertainty fields
 - [x] CLI and Python API
+- [x] Timestamp normalization and out-of-order protection
+- [x] Position acquisition/loss events and event query API
 - [ ] Observation schema versioning
 - [ ] Coordinate-frame metadata and transforms
 - [ ] Entity association benchmarks
-- [ ] Image/video adapter (optional plugin)
-- [ ] Temporal query and evaluation suite
+- [ ] Optional image/video adapter
+- [ ] Temporal evaluation suite
 - [ ] Multi-camera and multi-agent consistency
-
-## Research questions
-
-- How should an agent distinguish object motion from camera motion?
-- How should entity identity persist through occlusion and viewpoint changes?
-- How should confidence be calibrated and propagated over time?
-- What is the right benchmark for useful, persistent spatial memory?
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions should include tests and clearly state
-whether a behavior is observed, inferred, or unknown.
+See CONTRIBUTING.md. Contributions should include tests and clearly state whether a behavior is
+observed, inferred, or unknown.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See LICENSE.
